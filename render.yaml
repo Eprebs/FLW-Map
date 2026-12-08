@@ -29,6 +29,8 @@ services:
         generateValue: true
       - key: ADMIN_EXPORT_KEY
         generateValue: true
+      - key: ALLOW_ADMIN_QUERY_KEY_IN_PRODUCTION
+        value: "false"
       - key: RESEND_API_KEY
         sync: false
       - key: EMAIL_FROM
