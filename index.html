@@ -649,6 +649,9 @@
     }
 
     .auth-field input {
+      display: block;
+      width: 100%;
+      box-sizing: border-box;
       margin-top: 6px;
       min-height: 40px;
       padding: 10px 11px;
@@ -1129,7 +1132,7 @@
     /* Area legend */
     #areaLegend {
       position: absolute;
-      bottom: 10px;
+      bottom: 30px;
       left: 50%;
       transform: translateX(-50%);
       z-index: 1001;
@@ -1379,7 +1382,7 @@
       }
       #areaLegend {
         font-size: 10px;
-        bottom: 6px;
+        bottom: 30px;
         left: 50%;
         max-width: calc(100% - 128px);
         overflow-x: auto;
@@ -1461,14 +1464,14 @@
         <input type="radio" name="basemap" value="otm">
         OpenTopoMap
       </label>
-      <label class="drawer-label">
+      <label class="drawer-label" id="lidarBasemapOption">
         <input type="radio" name="basemap" value="lidar">
         LiDAR Hillshade (FLW)
       </label>
       <div id="imageryDateInfo" class="drawer-info" style="margin-top: 6px;">
         Imagery date: ESRI World Imagery varies by location/zoom; no single capture date.
       </div>
-      <label class="drawer-label">
+      <label class="drawer-label" id="fishingPinsOption">
         <input type="checkbox" id="fishingPinsToggle" checked>
         Fishing Water Pins (Fort Leonard Wood)
       </label>
@@ -1476,9 +1479,10 @@
 
     <h3>Terrain Overlays</h3>
     <div class="drawer-section">
-      <label class="drawer-label">
+      <label class="drawer-label" id="contoursToggleLabel">
         <input type="checkbox" id="contoursToggle">
         Contours
+        <span id="contoursComingSoon" style="display: none; color: var(--muted); font-size: 11px;">(coming soon)</span>
       </label>
       <label class="drawer-label">
         <input type="checkbox" id="hillshadeToggle">
@@ -1492,6 +1496,7 @@
       <button id="addWaypointBtn" class="drawer-btn">Add Waypoint</button>
       <button id="shareWaypointsBtn" class="drawer-btn">Share Pins</button>
       <button id="startTrackBtn" class="drawer-btn">Start Track</button>
+      <div id="trackStatus" class="drawer-info" style="display: none;"></div>
       <button id="measureBtn" class="drawer-btn">Measure Distance</button>
       <button id="routingBtn" class="drawer-btn">Routing</button>
       <button id="clearRoutesBtn" class="drawer-btn">Clear Routes/Tracks</button>
@@ -1746,11 +1751,21 @@
           <button id="openSignupModalBtn" class="modal-btn secondary">Create Account</button>
         </div>
 
-        <div class="auth-note">Use your email as username. Reset sends a secure link to your email.</div>
+        <div class="auth-row">
+          <button id="resendVerificationSignedOutBtn" class="modal-btn secondary">Resend Verification Email</button>
+        </div>
+
+        <div class="auth-note">Use your email as username. Reset sends a secure link to your email. New accounts must verify their email before logging in — use Resend Verification Email if the first message never arrived.</div>
       </div>
 
       <div id="signedInAccountSection" style="display: none;">
         <div class="auth-note" style="margin-top: 0;">Signed in as <strong id="signedInEmailLabel"></strong></div>
+        <div id="verificationNotice" class="auth-note" style="display: none; color: #fbbf24;">
+          Your email is not verified yet, so cloud sync is paused. Check your inbox for the verification link, or resend it:
+          <div class="auth-row" style="margin-top: 8px;">
+            <button id="resendVerificationBtn" class="modal-btn secondary">Resend Verification Email</button>
+          </div>
+        </div>
         <div class="auth-row" style="margin-top: 0;">
           <button id="requestResetSignedInBtn" class="modal-btn secondary">Reset Password</button>
           <button id="logoutBtn" class="modal-btn secondary">Logout</button>
@@ -1893,7 +1908,7 @@
         label: "Fort Leonard Wood",
         center: [37.75, -92.15],
         zoom: 12,
-        geojsonUrl: "flw_areas.backup.geojson",
+        geojsonUrl: "flw_areas.geojson",
         statusBaseId: "fort_leonard_wood",
         signInUrl: "https://ftleonardwood.isportsman.net/Login.aspx"
       },
@@ -1901,7 +1916,7 @@
         label: "Fort Stewart",
         center: [31.9, -81.75],
         zoom: 11,
-        geojsonUrl: "flw_areas.geojson",
+        geojsonUrl: "fort_stewart_areas.geojson",
         statusBaseId: "imported_installation",
         signInUrl: "https://ftstewart.isportsman.net/Login.aspx"
       },
@@ -1963,11 +1978,16 @@
     );
 
     const DEFAULT_BASE_ID = "fort_leonard_wood";
+    const PREF_BASE_KEY = "huntao_pref_base";
     let currentBaseId = DEFAULT_BASE_ID;
+    try {
+      const savedBaseId = localStorage.getItem(PREF_BASE_KEY);
+      if (savedBaseId && INSTALLATIONS[savedBaseId]) currentBaseId = savedBaseId;
+    } catch {}
 
     const map = L.map("map", {
-      center: BASE_LOCATIONS[DEFAULT_BASE_ID].center,
-      zoom: BASE_LOCATIONS[DEFAULT_BASE_ID].zoom,
+      center: BASE_LOCATIONS[currentBaseId].center,
+      zoom: BASE_LOCATIONS[currentBaseId].zoom,
       zoomControl: false,
       doubleClickZoom: false,
       rotate: true,
@@ -2103,10 +2123,14 @@
         tile.width = 256;
         tile.height = 256;
         const ctx = tile.getContext("2d");
-        fetch(`tiles/contours/${currentBaseId}/${coords.z}/${coords.x}/${coords.y}.json`)
+        // Capture the base this tile was requested for: if the user has
+        // switched installations by the time the data arrives, discard it
+        // instead of painting the old base's contours over the new base.
+        const tileBaseId = currentBaseId;
+        fetch(`tiles/contours/${tileBaseId}/${coords.z}/${coords.x}/${coords.y}.json`)
           .then((r) => (r.ok ? r.json() : null))
           .then((data) => {
-            if (data) drawContourTile(ctx, data);
+            if (data && tileBaseId === currentBaseId) drawContourTile(ctx, data);
             done(null, tile);
           })
           .catch(() => done(null, tile));
@@ -2126,33 +2150,81 @@
     };
 
     const contoursLayer = new ContoursGridLayer({
-      minZoom: 12,
+      minZoom: 9,
       maxZoom: 19,
       minNativeZoom: 12,
       maxNativeZoom: 16,
-      bounds: L.latLngBounds(CONTOURS_BOUNDS[DEFAULT_BASE_ID]),
+      bounds: L.latLngBounds(CONTOURS_BOUNDS[currentBaseId]),
       attribution: "Contours: USGS 3DEP"
     });
 
     let contoursActive = false;
     const contoursToggle = document.getElementById("contoursToggle");
-    contoursToggle.addEventListener("change", () => {
-      if (contoursToggle.checked && !contoursActive) {
+    const contoursToggleLabel = document.getElementById("contoursToggleLabel");
+    const contoursComingSoon = document.getElementById("contoursComingSoon");
+    const PREF_CONTOURS_KEY = "huntao_pref_contours";
+
+    // Installations that actually have a contour dataset. Fort Wainwright
+    // is the known holdout (no data/contours_fort_wainwright.json yet).
+    const CONTOURS_AVAILABLE_BASES = new Set([
+      "fort_leonard_wood",
+      "imported_installation",
+      "fort_belvoir",
+      "asis",
+      "fort_riley",
+      "jblm",
+      "fort_drum"
+    ]);
+
+    function setContoursActive(active) {
+      if (active && !contoursActive) {
         contoursLayer.addTo(map);
         contoursActive = true;
-      } else if (!contoursToggle.checked && contoursActive) {
+      } else if (!active && contoursActive) {
         map.removeLayer(contoursLayer);
         contoursActive = false;
       }
+    }
+
+    contoursToggle.addEventListener("change", () => {
+      try { localStorage.setItem(PREF_CONTOURS_KEY, contoursToggle.checked ? "1" : "0"); } catch {}
+      setContoursActive(contoursToggle.checked);
     });
+
+    // Honest toggle state per installation: where no contour dataset
+    // exists, the toggle is disabled and labeled "coming soon" instead of
+    // silently doing nothing.
+    function updateContoursAvailability() {
+      const available = CONTOURS_AVAILABLE_BASES.has(currentBaseId);
+      contoursToggle.disabled = !available;
+      if (contoursComingSoon) contoursComingSoon.style.display = available ? "none" : "inline";
+      if (contoursToggleLabel) contoursToggleLabel.style.opacity = available ? "" : "0.55";
+      if (!available) {
+        contoursToggle.checked = false;
+        setContoursActive(false);
+      } else if (contoursToggle.checked) {
+        setContoursActive(true);
+      }
+    }
+
+    // Restore the saved contours preference (availability is re-checked
+    // on every base switch by refreshContoursForBase).
+    try {
+      if (localStorage.getItem(PREF_CONTOURS_KEY) === "1") {
+        contoursToggle.checked = true;
+      }
+    } catch {}
 
     // Keep the contour layer pointed at the current installation.
     function refreshContoursForBase() {
       const b = CONTOURS_BOUNDS[currentBaseId];
       if (!b) return;
       contoursLayer.options.bounds = L.latLngBounds(b);
+      updateContoursAvailability();
       if (contoursActive) contoursLayer.redraw();
     }
+
+    refreshContoursForBase();
 
     // -----------------------------
     // Drawer logic
@@ -2506,6 +2578,7 @@
     }
 
     let gpsWatchId = null;
+    let lastGpsError = null;
     let currentPosition = null;
     let gpsMarker = null;
     let compassHeading = null; // degrees clockwise from north, via the phone compass
@@ -2518,19 +2591,44 @@
     let lastWeatherData = null;
     let currentWind = { speed: 0, direction: 0, angle: 0 };
 
+    // FLW-only layers (LiDAR hillshade tiles and fishing water pins only
+    // exist for Fort Leonard Wood) are only offered while FLW is active.
+    function updateFlwOnlyOptions() {
+      const isFlw = currentBaseId === "fort_leonard_wood";
+      const lidarOption = document.getElementById("lidarBasemapOption");
+      if (lidarOption) lidarOption.style.display = isFlw ? "" : "none";
+      const fishingOption = document.getElementById("fishingPinsOption");
+      if (fishingOption) fishingOption.style.display = isFlw ? "" : "none";
+      if (!isFlw && currentBasemap === "lidar") {
+        const satelliteRadio = document.querySelector('input[name="basemap"][value="satellite"]');
+        if (satelliteRadio) satelliteRadio.checked = true;
+        setBasemap("satellite");
+      }
+    }
+
     function goToBase(baseId) {
       const base = BASE_LOCATIONS[baseId];
       if (!base) return;
+      try { localStorage.setItem(PREF_BASE_KEY, baseId); } catch {}
       map.setView(base.center, base.zoom);
       if (typeof refreshContoursForBase === "function") refreshContoursForBase();
       if (typeof updateBrandingForBase === "function") updateBrandingForBase();
+      updateFlwOnlyOptions();
     }
 
     populateBaseSelect();
+    updateFlwOnlyOptions();
 
     if (baseSelect) {
       baseSelect.addEventListener("change", () => {
         currentBaseId = baseSelect.value;
+        // Drop the previous base's polygons and sidebar numbers right
+        // away so a slow load can never leave the old base on screen
+        // under the new base's name.
+        if (typeof clearAreaLayers === "function") clearAreaLayers();
+        renderedBaseId = null;
+        statusSummary.textContent = "Status: loading…";
+        statusCounts.textContent = "Open: --, Closed: --, Signed in: --";
         goToBase(currentBaseId);
         fetchAreaStatus();
       });
@@ -2801,7 +2899,15 @@
             fetchWeather().catch(err => console.warn("Weather refresh from GPS update failed:", err));
           }
         },
-        err => console.warn("GPS error:", err),
+        err => {
+          console.warn("GPS error:", err);
+          lastGpsError = err;
+          if (typeof tracking !== "undefined" && tracking) {
+            showTrackStatus(err && err.code === 1
+              ? "Location permission denied — enable location access to record a track."
+              : "GPS signal lost while recording.");
+          }
+        },
         { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 }
       );
     }
@@ -2913,6 +3019,36 @@
 
     const AUTH_TOKEN_KEY = "huntao_auth_token";
     const AUTH_USER_KEY = "huntao_auth_user";
+    // Boundary & Liability acceptance is remembered on the device,
+    // independent of auth state: logging out must not force the user to
+    // re-accept terms they already accepted. It is only re-asked when
+    // LIABILITY_TERMS_VERSION changes (i.e. the terms themselves change).
+    const LIABILITY_ACCEPT_KEY = "huntao_liability_acceptance";
+    const LIABILITY_TERMS_VERSION = "v1";
+
+    function hasDeviceLiabilityAcceptance() {
+      try {
+        const raw = localStorage.getItem(LIABILITY_ACCEPT_KEY);
+        if (!raw) return false;
+        const parsed = JSON.parse(raw);
+        return Boolean(parsed && parsed.accepted === true && parsed.version === LIABILITY_TERMS_VERSION);
+      } catch { return false; }
+    }
+
+    function persistDeviceLiabilityAcceptance() {
+      try {
+        localStorage.setItem(LIABILITY_ACCEPT_KEY, JSON.stringify({
+          version: LIABILITY_TERMS_VERSION,
+          accepted: true,
+          acceptedAt: new Date().toISOString()
+        }));
+      } catch {}
+    }
+
+    function clearDeviceLiabilityAcceptance() {
+      try { localStorage.removeItem(LIABILITY_ACCEPT_KEY); } catch {}
+    }
+
     let authToken = localStorage.getItem(AUTH_TOKEN_KEY) || "";
     let currentUser = null;
     let needsAuthRevalidation = false;
@@ -2939,7 +3075,8 @@
         localStorage.removeItem(AUTH_TOKEN_KEY);
         localStorage.removeItem(AUTH_USER_KEY);
       } catch {}
-      liabilityAccepted = false;
+      // Signing out ends the session, not the device's terms acceptance.
+      liabilityAccepted = hasDeviceLiabilityAcceptance();
     }
     let syncSaveTimer = null;
     let liabilityAccepted = false;
@@ -2963,16 +3100,25 @@
 
     function closeLiabilityGate() {
       liabilityAccepted = true;
+      persistDeviceLiabilityAcceptance();
       liabilityGate.style.display = "none";
     }
 
     function syncLiabilityGateForCurrentSession() {
+      if (hasDeviceLiabilityAcceptance()) {
+        liabilityAccepted = true;
+        liabilityGate.style.display = "none";
+        liabilityDeclineNote.textContent = "";
+        return;
+      }
+
       const signedInWithAcknowledgment = Boolean(
         authToken && currentUser && currentUser.liabilityAcknowledged === true
       );
 
       if (signedInWithAcknowledgment) {
         liabilityAccepted = true;
+        persistDeviceLiabilityAcceptance();
         liabilityGate.style.display = "none";
         liabilityDeclineNote.textContent = "";
         return;
@@ -3002,6 +3148,8 @@
         authModalSubtitle.textContent = "Manage your account session.";
         signedInEmailLabel.textContent = currentUser.email || "";
         authEmailInput.value = currentUser.email || authEmailInput.value;
+        const notice = document.getElementById("verificationNotice");
+        if (notice) notice.style.display = currentUser.emailVerified === false ? "block" : "none";
       } else {
         authModalSubtitle.textContent = "Access your synced waypoints and tracks.";
         signedInEmailLabel.textContent = "";
@@ -3141,16 +3289,64 @@
       }, 1200);
     }
 
+    // Union of two record lists by id. The cloud copy wins on id
+    // conflicts (it is the last-synced state); local-only records are
+    // kept, so signing in can never delete pins that exist only on this
+    // device.
+    function mergeRecordsById(localRecords, cloudRecords) {
+      const byId = new Map();
+      for (const rec of cloudRecords) {
+        if (rec && rec.id) byId.set(String(rec.id), rec);
+      }
+      const merged = Array.from(byId.values());
+      for (const rec of localRecords) {
+        if (!rec) continue;
+        if (!rec.id || !byId.has(String(rec.id))) merged.push(rec);
+      }
+      return merged;
+    }
+
     async function loadCloudSync() {
       if (!authToken || !currentUser) return;
       setSyncStatus("loading from cloud...");
-      const synced = await apiFetch("/api/sync", { method: "GET" });
-      waypointRecords = Array.isArray(synced.waypoints) ? synced.waypoints : [];
-      savedTracks = Array.isArray(synced.tracks) ? synced.tracks : [];
+      let synced;
+      try {
+        synced = await apiFetch("/api/sync", { method: "GET" });
+      } catch (err) {
+        // Any failure (offline, or an unverified account whose sync is
+        // still gated server-side) leaves the on-device data untouched.
+        console.warn("Cloud sync load failed", err);
+        setSyncStatus(
+          currentUser.emailVerified === false
+            ? "verify your email to enable sync"
+            : "offline — will sync when connected"
+        );
+        return;
+      }
+      const cloudWaypoints = Array.isArray(synced.waypoints) ? synced.waypoints : [];
+      const cloudTracks = Array.isArray(synced.tracks) ? synced.tracks : [];
+      const mergedWaypoints = mergeRecordsById(waypointRecords, cloudWaypoints);
+      const mergedTracks = mergeRecordsById(savedTracks, cloudTracks);
+      const hasLocalOnly =
+        mergedWaypoints.length !== cloudWaypoints.length ||
+        mergedTracks.length !== cloudTracks.length;
+      waypointRecords = mergedWaypoints;
+      savedTracks = mergedTracks;
       setProfileFields(synced.profile || {});
       renderAllWaypoints();
       renderSavedTracks();
-      setSyncStatus(`loaded ${new Date().toLocaleTimeString()}`);
+      if (hasLocalOnly) {
+        // Push the merged set back up so the cloud gains the local-only
+        // pins instead of the local pins being lost on the next load.
+        try {
+          await pushSyncNow();
+        } catch (err) {
+          console.warn("Merged sync push failed", err);
+          setSyncStatus("sync failed");
+        }
+      } else {
+        setSyncStatus(`loaded ${new Date().toLocaleTimeString()}`);
+      }
     }
 
     async function initializeAuthFromToken() {
@@ -3247,6 +3443,41 @@
       alert(data.message || "If the email exists, reset instructions were sent.");
     }
 
+    async function requestVerificationResend(email) {
+      const data = await apiFetch("/api/auth/request-verification", {
+        method: "POST",
+        body: JSON.stringify(email ? { email } : {})
+      });
+      alert(data.message || "If this email exists, a verification message has been sent.");
+    }
+
+    const resendVerificationBtn = document.getElementById("resendVerificationBtn");
+    if (resendVerificationBtn) {
+      resendVerificationBtn.addEventListener("click", async () => {
+        try {
+          await requestVerificationResend("");
+        } catch (err) {
+          alert(`Could not resend verification: ${err.message}`);
+        }
+      });
+    }
+
+    const resendVerificationSignedOutBtn = document.getElementById("resendVerificationSignedOutBtn");
+    if (resendVerificationSignedOutBtn) {
+      resendVerificationSignedOutBtn.addEventListener("click", async () => {
+        const email = authEmailInput.value.trim();
+        if (!email) {
+          alert("Enter your email first.");
+          return;
+        }
+        try {
+          await requestVerificationResend(email);
+        } catch (err) {
+          alert(`Could not resend verification: ${err.message}`);
+        }
+      });
+    }
+
     signupBtn.addEventListener("click", async () => {
       try {
         const email = signupEmailInput.value.trim();
@@ -3270,14 +3501,20 @@
         authEmailInput.value = email;
         authPasswordInput.value = "";
         setAuthUi();
-        await pushSyncNow();
+        if (currentUser.emailVerified === false) {
+          // Sync stays gated until the email is verified; the pins stay
+          // on this device and merge up after verification + login.
+          setSyncStatus("verify your email to enable sync");
+        } else {
+          await pushSyncNow();
+        }
         signupEmailInput.value = "";
         signupPasswordInput.value = "";
         signupFullNameInput.value = "";
         closeSignupModal();
         closeLoginModal();
         if (data.verificationRequired) {
-          alert("Account created. Check your email to verify before login on other devices.");
+          alert("Account created. Check your email and click the verification link to finish activating your account. Your pins stay on this device and will sync once you have verified and logged in. You can resend the verification email any time from the Account panel.");
           if (data.verificationLink) {
             console.info("Dev verification link:", data.verificationLink);
           }
@@ -3404,13 +3641,18 @@
     });
     liabilityDeclineBtn.addEventListener("click", () => {
       liabilityAccepted = false;
+      clearDeviceLiabilityAcceptance();
       liabilityDeclineNote.textContent = "Access is blocked until you acknowledge and agree.";
       liabilityAcknowledge.checked = false;
       liabilityTermsAcknowledge.checked = false;
       updateLiabilityGateState();
     });
     if (!authToken) {
-      openLiabilityGate();
+      if (hasDeviceLiabilityAcceptance()) {
+        liabilityAccepted = true;
+      } else {
+        openLiabilityGate();
+      }
     }
   prefillResetFromUrl();
 
@@ -4166,11 +4408,27 @@
     let trackPolyline = null;
     let trackPoints = [];
 
-    startTrackBtn.addEventListener("click", () => {
-      const willStart = !tracking;
+    const trackStatusEl = document.getElementById("trackStatus");
 
-      if (!willStart && tracking) {
-        if (trackPoints.length > 1) {
+    function showTrackStatus(message) {
+      if (!trackStatusEl) return;
+      if (!message) {
+        trackStatusEl.style.display = "none";
+        trackStatusEl.textContent = "";
+        return;
+      }
+      trackStatusEl.textContent = message;
+      trackStatusEl.style.display = "block";
+    }
+
+    function updateRecordingIndicator() {
+      showTrackStatus(`● Recording track… ${trackPoints.length} point${trackPoints.length === 1 ? "" : "s"} so far`);
+    }
+
+    startTrackBtn.addEventListener("click", () => {
+      if (tracking) {
+        const saved = trackPoints.length > 1;
+        if (saved) {
           savedTracks.push({
             id: crypto.randomUUID(),
             name: `Track ${savedTracks.length + 1}`,
@@ -4184,21 +4442,36 @@
           map.removeLayer(trackPolyline);
           trackPolyline = null;
         }
+        tracking = false;
+        startTrackBtn.classList.remove("active");
+        startTrackBtn.textContent = "Start Track";
+        showTrackStatus(saved ? "Track saved." : "Track discarded — not enough GPS points.");
+        return;
       }
 
-      tracking = willStart;
-      startTrackBtn.classList.toggle("active", tracking);
-      if (willStart) {
-        trackPoints = [];
-        if (trackPolyline) map.removeLayer(trackPolyline);
-        trackPolyline = L.polyline([], { color: "yellow" }).addTo(map);
+      if (!navigator.geolocation) {
+        showTrackStatus("Geolocation is not available on this device, so tracks cannot be recorded.");
+        return;
       }
+      if (lastGpsError && lastGpsError.code === 1) {
+        showTrackStatus("Location permission denied — enable location access in your browser settings to record a track.");
+        return;
+      }
+
+      tracking = true;
+      startTrackBtn.classList.add("active");
+      startTrackBtn.textContent = "Stop Track";
+      trackPoints = [];
+      if (trackPolyline) map.removeLayer(trackPolyline);
+      trackPolyline = L.polyline([], { color: "yellow" }).addTo(map);
+      updateRecordingIndicator();
     });
 
     setInterval(() => {
       if (tracking && currentPosition) {
         trackPoints.push(currentPosition);
         if (trackPolyline) trackPolyline.setLatLngs(trackPoints);
+        updateRecordingIndicator();
       }
     }, 3000);
 
@@ -4326,6 +4599,8 @@
       savedTracks = [];
       tracking = false;
       startTrackBtn.classList.remove("active");
+      startTrackBtn.textContent = "Start Track";
+      showTrackStatus("");
       trackPoints = [];
       queueSyncSave();
     });
@@ -4845,12 +5120,34 @@
       }
     }
 
+    // Some installations list the same area twice in the source feed
+    // (e.g. Fort Riley has two identical "88" rows). Collapse exact
+    // duplicates — same parent group, same name, same open state — so
+    // the All Areas list and the open/closed counts show each area once.
+    // Rows that share a name but differ in status are kept: those are
+    // distinct areas that happen to share a name.
+    function dedupeAreaStatusRows(rows) {
+      if (!Array.isArray(rows)) return rows;
+      const seen = new Set();
+      return rows.filter(row => {
+        const key = [
+          String(row?.ParentName || row?.Category || "").trim().toLowerCase(),
+          String(row?.Name || "").trim().toLowerCase(),
+          row?.Open === true ? "open" : row?.Open === false ? "closed" : "unknown"
+        ].join("|");
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    }
+
     function loadLastKnownStatus(baseId, date) {
       try {
         const raw = localStorage.getItem(STATUS_CACHE_PREFIX + baseId + ":" + date);
         if (!raw) return null;
         const parsed = JSON.parse(raw);
         if (!parsed || !Array.isArray(parsed.data) || parsed.data.length === 0) return null;
+        parsed.data = dedupeAreaStatusRows(parsed.data);
         return parsed;
       } catch (e) {
         return null;
@@ -5128,7 +5425,13 @@
 
     map.on("zoomend", updateFishingFishIconVisibility);
 
+    // Incremented on every fetchAreaStatus call. An in-flight call whose
+    // sequence has been superseded (base switch, refresh, date change)
+    // must never paint polygons or sidebar numbers over the newer call.
+    let statusFetchSeq = 0;
+
     async function fetchAreaStatus() {
+      const fetchSeq = ++statusFetchSeq;
       let statusIndex = createEmptyStatusIndex();
       const requestedDate = getSelectedStatusDateISO();
       const statusBaseId = getCurrentInstallation()?.statusBaseId || currentBaseId;
@@ -5153,7 +5456,8 @@
         }
 
         const json = await r.json();
-        let data = Array.isArray(json.data) ? json.data : [];
+        if (fetchSeq !== statusFetchSeq) return; // superseded while fetching
+        let data = dedupeAreaStatusRows(Array.isArray(json.data) ? json.data : []);
         let staleSaved = null;
 
         if (data.length > 0) {
@@ -5206,6 +5510,7 @@
         }
 
       } catch (e) {
+        if (fetchSeq !== statusFetchSeq) return; // superseded; newer call owns the UI
         // Network failed or timed out: fall back to the last good copy
         // saved on this device for this base + date, if there is one.
         const saved = loadLastKnownStatus(statusBaseId, requestedDate);
@@ -5229,6 +5534,7 @@
           setMapLoadBanner("Area boundaries loaded. Live status failed right now. Use Refresh Area Status to try again.", "warn", 7000);
         }
       } finally {
+        if (fetchSeq !== statusFetchSeq) return; // superseded; newer call renders
         // Always render base polygons, even if live status is temporarily unavailable.
         latestStatusIndex = statusIndex;
         await renderFLWAreas(statusIndex);
@@ -5576,24 +5882,44 @@
       }
     }
 
-    async function renderFLWAreas(statusIndex) {
-      try {
-        if (flwAreasLayer) { map.removeLayer(flwAreasLayer); flwAreasLayer = null; }
-        if (archeryLayerGroup) { map.removeLayer(archeryLayerGroup); archeryLayerGroup = null; }
-        if (cantonmentLayerGroup) { map.removeLayer(cantonmentLayerGroup); cantonmentLayerGroup = null; }
-        if (offLimitsLayerGroup) { map.removeLayer(offLimitsLayerGroup); offLimitsLayerGroup = null; }
-        if (areaLabelLayerGroup) { map.removeLayer(areaLabelLayerGroup); areaLabelLayerGroup = null; }
-        if (aiScoutSuggestionLayer) { map.removeLayer(aiScoutSuggestionLayer); aiScoutSuggestionLayer = null; }
+    // Incremented on every renderFLWAreas call; combined with the base
+    // captured at entry, it guarantees a slow GeoJSON load for a previous
+    // base (or a superseded render) can never paint over the current one.
+    let areaRenderSeq = 0;
+    // Parsed boundary GeoJSON per base, kept for the session so repeat
+    // renders and base switches back do not re-download multi-MB files.
+    const areasGeojsonCache = new Map();
 
-        const geojsonUrl = getCurrentInstallation()?.geojsonUrl || "flw_areas.backup.geojson";
-        const r = await fetch(geojsonUrl, { cache: "no-store" });
-        if (!r.ok) {
-          throw new Error(`Area GeoJSON fetch failed: ${r.status}`);
+    function clearAreaLayers() {
+      if (flwAreasLayer) { map.removeLayer(flwAreasLayer); flwAreasLayer = null; }
+      if (archeryLayerGroup) { map.removeLayer(archeryLayerGroup); archeryLayerGroup = null; }
+      if (cantonmentLayerGroup) { map.removeLayer(cantonmentLayerGroup); cantonmentLayerGroup = null; }
+      if (offLimitsLayerGroup) { map.removeLayer(offLimitsLayerGroup); offLimitsLayerGroup = null; }
+      if (areaLabelLayerGroup) { map.removeLayer(areaLabelLayerGroup); areaLabelLayerGroup = null; }
+      if (aiScoutSuggestionLayer) { map.removeLayer(aiScoutSuggestionLayer); aiScoutSuggestionLayer = null; }
+    }
+
+    async function renderFLWAreas(statusIndex) {
+      const renderSeq = ++areaRenderSeq;
+      const renderBaseId = currentBaseId;
+      try {
+        clearAreaLayers();
+
+        const geojsonUrl = INSTALLATIONS[renderBaseId]?.geojsonUrl || "flw_areas.geojson";
+        let gj = areasGeojsonCache.get(renderBaseId);
+        if (!gj) {
+          const r = await fetch(geojsonUrl);
+          if (!r.ok) {
+            throw new Error(`Area GeoJSON fetch failed: ${r.status}`);
+          }
+          gj = await r.json();
+          areasGeojsonCache.set(renderBaseId, gj);
         }
-        
-        const gj = await r.json();
+
+        if (renderSeq !== areaRenderSeq || renderBaseId !== currentBaseId) return;
+
         areaFeatures = gj.features;
-        renderedBaseId = currentBaseId;
+        renderedBaseId = renderBaseId;
 
         // Patterns
         const hasPatternPlugin = Boolean(L.StripePattern && L.Pattern && L.PatternCircle);
@@ -5887,6 +6213,7 @@
         updateAreaOpacity();
         
       } catch (e) {
+        if (renderSeq !== areaRenderSeq || renderBaseId !== currentBaseId) return;
         console.error("Error in renderFLWAreas:", e);
         statusSummary.textContent = "Status: error rendering areas.";
         setMapLoadBanner("Could not load area boundaries for this base.", "error", 7000);
