@@ -1751,6 +1751,11 @@ const server = http.createServer(async (req, res) => {
     }
 
     const store = readDataStore();
+    const syncUser = store.users.find(u => u.id === auth.uid);
+    if (syncUser && syncUser.emailVerified === false) {
+      sendJson(res, 403, { error: "Email not verified. Please verify your email before using sync.", code: "EMAIL_NOT_VERIFIED" });
+      return;
+    }
     const userSync = store.syncByUserId[auth.uid] || {
       waypoints: [],
       tracks: [],
@@ -1769,16 +1774,25 @@ const server = http.createServer(async (req, res) => {
     }
 
     try {
+      const gateStore = readDataStore();
+      const syncUser = gateStore.users.find(u => u.id === auth.uid);
+      if (syncUser && syncUser.emailVerified === false) {
+        sendJson(res, 403, { error: "Email not verified. Please verify your email before using sync.", code: "EMAIL_NOT_VERIFIED" });
+        return;
+      }
+
       const { waypoints = [], tracks = [], profile = {} } = await parseBody(req);
       const safeWaypoints = Array.isArray(waypoints)
-        ? waypoints.slice(0, 2000).map(wp => ({
-            id: String(wp.id || crypto.randomUUID()),
-            lat: Number(wp.lat),
-            lng: Number(wp.lng),
-            type: String(wp.type || "generic"),
-            name: String(wp.name || ""),
-            createdAt: String(wp.createdAt || new Date().toISOString())
-          }))
+        ? waypoints.slice(0, 2000)
+            .map(wp => ({
+              id: String(wp.id || crypto.randomUUID()),
+              lat: Number(wp.lat),
+              lng: Number(wp.lng),
+              type: String(wp.type || "generic"),
+              name: String(wp.name || ""),
+              createdAt: String(wp.createdAt || new Date().toISOString())
+            }))
+            .filter(wp => Number.isFinite(wp.lat) && Number.isFinite(wp.lng))
         : [];
 
       const safeTracks = Array.isArray(tracks)
@@ -1786,7 +1800,9 @@ const server = http.createServer(async (req, res) => {
             id: String(track.id || crypto.randomUUID()),
             name: String(track.name || "Track"),
             points: Array.isArray(track.points)
-              ? track.points.slice(0, 5000).map(p => [Number(p[0]), Number(p[1])])
+              ? track.points.slice(0, 5000)
+                  .map(p => [Number(p[0]), Number(p[1])])
+                  .filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]))
               : [],
             createdAt: String(track.createdAt || new Date().toISOString())
           }))
