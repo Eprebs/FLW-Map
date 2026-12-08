@@ -11,8 +11,9 @@ Set all of these in your host:
 - `RESEND_API_KEY=<your resend key>`
 - `EMAIL_FROM=noreply@hunt-ao.com`
 - `FEEDBACK_TO_EMAIL=ethanprebleco@gmail.com`
+- `ALLOW_ADMIN_QUERY_KEY_IN_PRODUCTION=false`
 
-Use `.env.production.example` as your template.
+Use `.env.production.example` as your template. Keep `ALLOW_ADMIN_QUERY_KEY_IN_PRODUCTION` set to `false` in production: when it is `true`, the admin key is also accepted as a `?key=` URL parameter, which leaks it through browser history and server logs. The admin UI only ever sends the key as the `x-admin-key` header.
 
 ## 2) Domain + DNS
 - Point `hunt-ao.com` to your hosting provider
