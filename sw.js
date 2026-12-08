@@ -13,7 +13,7 @@
 //   non-GET requests: NEVER intercepted. Live status stays live; the
 //   frontend keeps its own clearly-labeled "last known" copy on-device.
 
-const SW_VERSION = "v6";
+const SW_VERSION = "v7";
 const SHELL_CACHE = `huntao-shell-${SW_VERSION}`;
 const TILE_CACHE = `huntao-tiles-${SW_VERSION}`;
 const DATA_CACHE = `huntao-data-${SW_VERSION}`;
@@ -32,7 +32,7 @@ const SHELL_ASSETS = [
   "./icon-192.png",
   "./icon-512.png",
   "./apple-touch-icon.png",
-  "./flw_areas.backup.geojson",
+  "./flw_areas.geojson",
   "./flw_fishing_waters.geojson"
 ];
 
