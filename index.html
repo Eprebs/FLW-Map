@@ -1913,6 +1913,7 @@
         label: "Fort Leonard Wood",
         center: [37.75, -92.15],
         zoom: 12,
+        bounds: [[37.5978, -92.2562], [37.8056, -92.0344]],
         geojsonUrl: "flw_areas.geojson",
         statusBaseId: "fort_leonard_wood",
         signInUrl: "https://ftleonardwood.isportsman.net/Login.aspx"
@@ -1921,6 +1922,7 @@
         label: "Fort Stewart",
         center: [31.9, -81.75],
         zoom: 11,
+        bounds: [[31.8408, -81.9122], [32.1331, -81.0932]],
         geojsonUrl: "fort_stewart_areas.geojson",
         statusBaseId: "imported_installation",
         signInUrl: "https://ftstewart.isportsman.net/Login.aspx"
@@ -1929,6 +1931,7 @@
         label: "Fort Belvoir",
         center: [38.72, -77.16],
         zoom: 11,
+        bounds: [[38.6715, -77.2051], [38.7556, -77.1191]],
         geojsonUrl: "fort_belvoir_areas.geojson",
         statusBaseId: "fort_belvoir",
         signInUrl: "https://ftbelvoir.isportsman.net/Login.aspx"
@@ -1937,6 +1940,7 @@
         label: "Fort Bragg",
         center: [35.13, -79.21],
         zoom: 10,
+        bounds: [[34.9929, -79.5426], [35.2828, -78.8835]],
         geojsonUrl: "asis_areas.geojson",
         statusBaseId: "asis",
         signInUrl: "https://liberty.isportsman.net/Login.aspx"
@@ -1945,6 +1949,7 @@
         label: "Fort Wainwright",
         center: [64.1727, -146.8322],
         zoom: 9,
+        bounds: [[63.4251, -148.7618], [64.9202, -144.9025]],
         geojsonUrl: "fort_wainwright_areas.geojson",
         statusBaseId: "fort_wainwright",
         signInUrl: "https://usartrak.isportsman.net/Login.aspx"
@@ -1953,6 +1958,7 @@
         label: "Fort Riley",
         center: [39.1717, -96.8223],
         zoom: 11,
+        bounds: [[39.0286, -96.9712], [39.3149, -96.6734]],
         geojsonUrl: "fort_riley_areas.geojson",
         statusBaseId: "fort_riley",
         signInUrl: "https://fortriley.isportsman.net/Login.aspx"
@@ -1961,6 +1967,7 @@
         label: "JBLM",
         center: [47.0305, -122.5859],
         zoom: 11,
+        bounds: [[46.8944, -122.8150], [47.1462, -122.3569]],
         geojsonUrl: "jblm_areas.geojson",
         statusBaseId: "jblm",
         signInUrl: "https://jblm.isportsman.net/Login.aspx"
@@ -1969,6 +1976,7 @@
         label: "Fort Drum",
         center: [44.1294, -75.6375],
         zoom: 11,
+        bounds: [[44.0035, -75.8495], [44.2639, -75.3729]],
         geojsonUrl: "fort_drum_areas.geojson",
         statusBaseId: "fort_drum",
         signInUrl: "https://fortdrum.isportsman.net/Login.aspx"
@@ -1978,7 +1986,7 @@
     const BASE_LOCATIONS = Object.fromEntries(
       Object.entries(INSTALLATIONS).map(([id, cfg]) => [
         id,
-        { label: cfg.label, center: cfg.center, zoom: cfg.zoom }
+        { label: cfg.label, center: cfg.center, zoom: cfg.zoom, bounds: cfg.bounds }
       ])
     );
 
@@ -2616,7 +2624,30 @@
       const base = BASE_LOCATIONS[baseId];
       if (!base) return;
       try { localStorage.setItem(PREF_BASE_KEY, baseId); } catch {}
-      map.setView(base.center, base.zoom);
+      // Frame the new base SYNCHRONOUSLY from its configured bounds,
+      // before any GeoJSON/status fetch starts (round 3). The old flow
+      // setView'd to the center and let the async boundary render
+      // fitBounds afterwards, so framing a switch depended on the
+      // slowest download in the app — Fort Drum's 5.8 MB GeoJSON. On a
+      // real phone that left the previous base's rendered scene on
+      // screen under the new base's name for many seconds. Nothing
+      // async frames a base switch anymore: renderFLWAreas no longer
+      // fitBounds at all.
+      if (base.bounds) {
+        const fitPadding = window.innerWidth <= 600 ? [24, 24] : [50, 50];
+        map.fitBounds(base.bounds, { padding: fitPadding });
+      } else {
+        map.setView(base.center, base.zoom);
+      }
+      // Drop the previous viewport's tiles immediately. Leaflet keeps
+      // old tiles on screen until their replacements load, which on a
+      // slow connection is the other half of how the previous base
+      // stayed visible after a switch. A redraw restarts tile loading
+      // for the new viewport: the basemap may be briefly blank, but it
+      // is never the WRONG base.
+      for (const layer of [satellite, satelliteLabelsOverlay, hillshadeLayer, osm, usgsTopo, esriTopo, otmTopo, lidarFlw]) {
+        if (layer && map.hasLayer(layer)) layer.redraw();
+      }
       if (typeof refreshContoursForBase === "function") refreshContoursForBase();
       if (typeof updateBrandingForBase === "function") updateBrandingForBase();
       updateFlwOnlyOptions();
@@ -2624,6 +2655,15 @@
 
     populateBaseSelect();
     updateFlwOnlyOptions();
+
+    // Frame the restored base from its configured bounds right away —
+    // the same synchronous framing goToBase applies on a switch, so the
+    // first paint is the whole base and no async render needs to move
+    // the map afterwards.
+    if (BASE_LOCATIONS[currentBaseId] && BASE_LOCATIONS[currentBaseId].bounds) {
+      const fitPadding = window.innerWidth <= 600 ? [24, 24] : [50, 50];
+      map.fitBounds(BASE_LOCATIONS[currentBaseId].bounds, { padding: fitPadding });
+    }
 
     if (baseSelect) {
       baseSelect.addEventListener("change", () => {
@@ -2637,9 +2677,6 @@
         // name) until the new status fetch landed seconds later.
         if (typeof clearAreaLayers === "function") clearAreaLayers();
         renderedBaseId = null;
-        // Force the incoming base's first render to re-frame the map to
-        // the new base, even if anything else moved the view meanwhile.
-        lastAutoFitBaseId = null;
         latestStatusRows = [];
         latestStatusIndex = createEmptyStatusIndex();
         areaFeatures = [];
@@ -4897,7 +4934,6 @@
     let offLimitsLayerGroup = null;
     let areaLabelLayerGroup = null;
     let renderedBaseId = null;
-    let lastAutoFitBaseId = null;
     let mapBannerHideTimer = null;
     let latestStatusIndex = createEmptyStatusIndex();
     let latestStatusRows = [];
@@ -6175,15 +6211,15 @@
         map.on('zoomend', updateAreaOpacity);
         updateAreaOpacity();
         
-        // Auto-fit once per base switch so refreshes do not keep snapping the map view.
-        if (lastAutoFitBaseId !== currentBaseId && flwAreasLayer && flwAreasLayer.getLayers().length > 0) {
-          const bounds = flwAreasLayer.getBounds();
-          if (bounds.isValid()) {
-            const fitPadding = window.innerWidth <= 600 ? [24, 24] : [50, 50];
-            map.fitBounds(bounds, { padding: fitPadding });
-            lastAutoFitBaseId = currentBaseId;
-          }
-        }
+        // NOTE (round 3): no auto-fit here, deliberately. Framing a
+        // base happens synchronously from the installation's configured
+        // bounds in goToBase() the moment a switch occurs, so it never
+        // depends on this async render landing. An async fitBounds was
+        // the last moving part in the base-switch framing race: while
+        // this render was still downloading/parsing (Fort Drum's
+        // GeoJSON was 5.8 MB), the map kept presenting the previous
+        // base. Status refreshes re-render through here too, and they
+        // must never snap the user's view.
 
         // Pattern overlays for Archery + CAN
         const archeryPolys = [];

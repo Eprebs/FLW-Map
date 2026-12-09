@@ -13,7 +13,11 @@
 //   non-GET requests: NEVER intercepted. Live status stays live; the
 //   frontend keeps its own clearly-labeled "last known" copy on-device.
 
-const SW_VERSION = "v7";
+// v8 (round 3): force installed clients onto the new shell + data so a
+// stale cached boundary file from the pre-simplification era (Fort
+// Drum's 5.8 MB GeoJSON) can never be served again; the activate
+// handler deletes every cache that is not in KNOWN_CACHES.
+const SW_VERSION = "v8";
 const SHELL_CACHE = `huntao-shell-${SW_VERSION}`;
 const TILE_CACHE = `huntao-tiles-${SW_VERSION}`;
 const DATA_CACHE = `huntao-data-${SW_VERSION}`;

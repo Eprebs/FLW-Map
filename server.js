@@ -7,6 +7,7 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const zlib = require("zlib");
 
 const PORT = Number(process.env.PORT || 5173);
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, "data");
@@ -1002,20 +1003,35 @@ function normalizeUserRecord(user) {
   }
 }
 
-// Helper: serve static files
-function serveFile(res, filePath, contentType) {
+// Helper: serve static files. Text payloads (HTML/JS/CSS/JSON/GeoJSON)
+// are gzip-encoded when the client accepts it (round 3): the boundary
+// GeoJSON files are the app's biggest downloads — Fort Drum was 5.8 MB
+// raw — and phones on marginal connections are the primary client, so
+// the wire size directly decides how long a base switch takes to paint.
+const COMPRESSIBLE_TYPE_RE = /^(text\/|application\/(javascript|json|geo\+json|manifest\+json)|image\/svg\+xml)/;
+function serveFile(req, res, filePath, contentType) {
   fs.readFile(filePath, (err, data) => {
     if (err) {
       res.writeHead(404);
       res.end("Not found");
       return;
     }
-    const headers = { 
+    const headers = {
       "Content-Type": contentType,
       "Cache-Control": "no-cache, no-store, must-revalidate",
       "Pragma": "no-cache",
       "Expires": "0"
     };
+    const acceptEncoding = String((req && req.headers && req.headers["accept-encoding"]) || "");
+    if (data.length >= 1024 && COMPRESSIBLE_TYPE_RE.test(contentType) && /\bgzip\b/.test(acceptEncoding)) {
+      const zipped = zlib.gzipSync(data, { level: 6 });
+      headers["Content-Encoding"] = "gzip";
+      headers["Vary"] = "Accept-Encoding";
+      headers["Content-Length"] = zipped.length;
+      res.writeHead(200, headers);
+      res.end(zipped);
+      return;
+    }
     res.writeHead(200, headers);
     res.end(data);
   });
@@ -1988,7 +2004,7 @@ const server = http.createServer(async (req, res) => {
   // Serve index.html
   // ----------------------------------------------------
   if (req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
-    return serveFile(res, path.join(__dirname, "index.html"), "text/html; charset=utf-8");
+    return serveFile(req, res, path.join(__dirname, "index.html"), "text/html; charset=utf-8");
   }
 
   // ----------------------------------------------------
@@ -2031,7 +2047,7 @@ const server = http.createServer(async (req, res) => {
       ".svg": "image/svg+xml",
       ".webmanifest": "application/manifest+json"
     };
-    return serveFile(res, filePath, types[ext] || "application/octet-stream");
+    return serveFile(req, res, filePath, types[ext] || "application/octet-stream");
   }
 
   // 404 fallback
