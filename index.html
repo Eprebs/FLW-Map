@@ -1132,7 +1132,12 @@
     /* Area legend */
     #areaLegend {
       position: absolute;
-      bottom: 30px;
+      /* 116px clears everything anchored to the bottom edge at any
+         width: the Leaflet attribution strip (bottom-right, wraps to
+         several lines on narrow screens — at 30px the legend sat right
+         on top of its first line) and the #mapCredit pill (bottom-left,
+         top edge ~106px). */
+      bottom: 116px;
       left: 50%;
       transform: translateX(-50%);
       z-index: 1001;
@@ -1382,7 +1387,7 @@
       }
       #areaLegend {
         font-size: 10px;
-        bottom: 30px;
+        bottom: 116px;
         left: 50%;
         max-width: calc(100% - 128px);
         overflow-x: auto;
@@ -2188,8 +2193,12 @@
 
     contoursToggle.addEventListener("change", () => {
       try { localStorage.setItem(PREF_CONTOURS_KEY, contoursToggle.checked ? "1" : "0"); } catch {}
-      setContoursActive(contoursToggle.checked);
+      updateContoursAvailability();
     });
+
+    function contoursPrefEnabled() {
+      try { return localStorage.getItem(PREF_CONTOURS_KEY) === "1"; } catch { return false; }
+    }
 
     // Honest toggle state per installation: where no contour dataset
     // exists, the toggle is disabled and labeled "coming soon" instead of
@@ -2199,21 +2208,18 @@
       contoursToggle.disabled = !available;
       if (contoursComingSoon) contoursComingSoon.style.display = available ? "none" : "inline";
       if (contoursToggleLabel) contoursToggleLabel.style.opacity = available ? "" : "0.55";
-      if (!available) {
-        contoursToggle.checked = false;
-        setContoursActive(false);
-      } else if (contoursToggle.checked) {
-        setContoursActive(true);
-      }
+      // The checkbox and the layer always mirror the saved preference on
+      // bases that have contour data, applied immediately on every base
+      // switch (refreshContoursForBase calls this). On a base without
+      // data the box shows unchecked/disabled, but the preference itself
+      // is NOT erased. The round-1 code unchecked the box on such a base
+      // and nothing ever re-checked it, so after a detour through Fort
+      // Wainwright the preference appeared lost until a page reload
+      // restored it from localStorage.
+      const want = available && contoursPrefEnabled();
+      contoursToggle.checked = want;
+      setContoursActive(want);
     }
-
-    // Restore the saved contours preference (availability is re-checked
-    // on every base switch by refreshContoursForBase).
-    try {
-      if (localStorage.getItem(PREF_CONTOURS_KEY) === "1") {
-        contoursToggle.checked = true;
-      }
-    } catch {}
 
     // Keep the contour layer pointed at the current installation.
     function refreshContoursForBase() {
@@ -2622,11 +2628,25 @@
     if (baseSelect) {
       baseSelect.addEventListener("change", () => {
         currentBaseId = baseSelect.value;
-        // Drop the previous base's polygons and sidebar numbers right
-        // away so a slow load can never leave the old base on screen
-        // under the new base's name.
+        // Drop EVERY piece of the previous base's presentation state
+        // synchronously, before any async work starts: its polygons, its
+        // sidebar numbers, its All Areas rows, its status index and its
+        // GeoJSON features. The round-1 fix cleared the polygons and the
+        // counts but left latestStatusRows in place, so the All Areas
+        // list kept showing the old base's areas (under the new base's
+        // name) until the new status fetch landed seconds later.
         if (typeof clearAreaLayers === "function") clearAreaLayers();
         renderedBaseId = null;
+        // Force the incoming base's first render to re-frame the map to
+        // the new base, even if anything else moved the view meanwhile.
+        lastAutoFitBaseId = null;
+        latestStatusRows = [];
+        latestStatusIndex = createEmptyStatusIndex();
+        areaFeatures = [];
+        const allAreasListEl = document.getElementById("allAreasList");
+        if (allAreasListEl) {
+          allAreasListEl.innerHTML = `<div class="drawer-info">Loading area status…</div>`;
+        }
         statusSummary.textContent = "Status: loading…";
         statusCounts.textContent = "Open: --, Closed: --, Signed in: --";
         goToBase(currentBaseId);
@@ -4987,11 +5007,11 @@
         }
       }
 
-      return { statusBySyskey, statusByAreaKey };
+      return { statusBySyskey, statusByAreaKey, ambiguousAreaKeys };
     }
 
     function createEmptyStatusIndex() {
-      return { statusBySyskey: new Map(), statusByAreaKey: new Map() };
+      return { statusBySyskey: new Map(), statusByAreaKey: new Map(), ambiguousAreaKeys: new Set() };
     }
 
     function getFeatureStatus(feature, statusIndex) {
@@ -5220,10 +5240,50 @@
       return 2;
     }
 
+    function getMappedOnlyAreas() {
+      // Areas whose polygons are in the current base's GeoJSON but which
+      // the live feed has no status row for at all. They are drawn on the
+      // map (grey, "status unavailable" in their popups), so the All
+      // Areas list must name them too — otherwise the list silently
+      // disagrees with the map. (Fort Riley example: Madison Cove North
+      // is a mapped polygon, but the Riley feed has never carried a row
+      // for it, so it could never appear in a purely feed-driven list.)
+      // Areas whose names are ambiguous in the feed (the same name on
+      // multiple rows with conflicting open states) are excluded: those
+      // areas are already represented in the list by their feed rows.
+      if (!latestStatusIndex || !Array.isArray(areaFeatures) || areaFeatures.length === 0) return [];
+      const out = [];
+      const seen = new Set();
+      for (const f of areaFeatures) {
+        if (!f) continue;
+        if (getFeatureStatus(f, latestStatusIndex)) continue;
+        const props = f.properties || {};
+        let ambiguous = false;
+        const fields = [props.area_name, props._Area_ID, props.area_id, props.Area_ID, props._label, props.label];
+        for (const field of fields) {
+          for (const cand of expandAreaKeyCandidates(field)) {
+            if (latestStatusIndex.ambiguousAreaKeys && latestStatusIndex.ambiguousAreaKeys.has(cand)) { ambiguous = true; break; }
+          }
+          if (ambiguous) break;
+        }
+        if (ambiguous) continue;
+        const name = String(props.area_name || props.Area_ID || props.area_id || "").trim();
+        if (!name) continue;
+        const key = name.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ Name: name, Open: undefined });
+      }
+      return out.sort((x, y) => naturalCompareAreaNames(x.Name, y.Name));
+    }
+
     function buildAllAreasListHtml(rows, stale, savedAt) {
-      if (!Array.isArray(rows) || rows.length === 0) {
+      const hasRows = Array.isArray(rows) && rows.length > 0;
+      const mappedOnly = hasRows ? getMappedOnlyAreas() : [];
+      if (!hasRows && mappedOnly.length === 0) {
         return `<div class="drawer-info">No area status loaded yet. Use Refresh Area Status.</div>`;
       }
+      if (!hasRows) rows = [];
 
       const groups = new Map();
       for (const row of rows) {
@@ -5257,6 +5317,13 @@
               ? `<span class="status-badge closed">CLOSED</span>`
               : `<span class="status-badge unknown">UNKNOWN</span>`;
           html += `<div class="all-areas-row"><span class="all-areas-name">${escapeHtmlText(row?.Name || "Area")}</span>${badge}</div>`;
+        }
+        html += `</div>`;
+      }
+      if (mappedOnly.length) {
+        html += `<div class="all-areas-group"><div class="all-areas-group-title">Mapped Areas — No Live Status (${mappedOnly.length})</div>`;
+        for (const row of mappedOnly) {
+          html += `<div class="all-areas-row"><span class="all-areas-name">${escapeHtmlText(row.Name)}</span><span class="status-badge unknown">UNKNOWN</span></div>`;
         }
         html += `</div>`;
       }
@@ -5444,18 +5511,31 @@
         const needsBaseRender = !flwAreasLayer || renderedBaseId !== currentBaseId;
         if (needsBaseRender) {
           setMapLoadBanner("Loading area boundaries...", "info");
+        }
+
+        // Start the status request immediately, in parallel with the
+        // boundary render below. The old serial order (download and
+        // render the boundaries first, THEN ask for status) stacked the
+        // two slowest loads back to back, so after a base switch the
+        // sidebar spent the sum of both waits catching up.
+        setMapLoadBanner("Fetching live open/closed status...", "info");
+        const query = `/api/areas?base=${encodeURIComponent(statusBaseId)}&date=${encodeURIComponent(requestedDate)}`;
+        const statusPromise = (async () => {
+          const r = await fetchWithTimeout(query, STATUS_FETCH_TIMEOUT_MS);
+          if (!r.ok) {
+            throw new Error(`Status API failed: ${r.status}`);
+          }
+          return r.json();
+        })();
+        // If this call is superseded before the promise gets awaited,
+        // its rejection must not surface as an unhandled rejection.
+        statusPromise.catch(() => {});
+
+        if (needsBaseRender) {
           await renderFLWAreas(createEmptyStatusIndex());
         }
 
-        setMapLoadBanner("Fetching live open/closed status...", "info");
-        const query = `/api/areas?base=${encodeURIComponent(statusBaseId)}&date=${encodeURIComponent(requestedDate)}`;
-        const r = await fetchWithTimeout(query, STATUS_FETCH_TIMEOUT_MS);
-
-        if (!r.ok) {
-          throw new Error(`Status API failed: ${r.status}`);
-        }
-
-        const json = await r.json();
+        const json = await statusPromise;
         if (fetchSeq !== statusFetchSeq) return; // superseded while fetching
         let data = dedupeAreaStatusRows(Array.isArray(json.data) ? json.data : []);
         let staleSaved = null;
